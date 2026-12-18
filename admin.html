@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Studio — Quản Lý Đề &amp; Kiến Thức</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Segoe UI"', 'Tahoma', 'Arial', 'sans-serif'],
+            mono: ['"Consolas"', '"Courier New"', 'monospace']
+          },
+          colors: {
+            paper: { bg: '#F5F3EE', soft: '#ECE9E1', border: '#DDD7CA' },
+            pine: { 50: '#EEF6F0', 100: '#D5EBD9', 600: '#166534', 700: '#14532D', 800: '#0F3F22' },
+            ochre: { 50: '#FEF7EC', 100: '#FDE9C9', 200: '#FCD59C', 600: '#B45309', 700: '#92400E' }
+          }
+        }
+      }
+    };
+  </script>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+  <script src="core.js"></script>
+
+  <style>
+    body { background-color: #F5F3EE; color: #1C1917; font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
+    .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.3rem 0; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <header class="bg-stone-900 text-stone-100 border-b border-stone-800 sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-ochre-600 text-white flex items-center justify-center font-bold">⚙</div>
+        <div>
+          <div class="font-bold text-base sm:text-lg leading-none">UniPrep <span class="text-ochre-100">Admin Studio</span></div>
+          <div class="text-[11px] text-stone-400 mt-0.5">Khu vực quản trị riêng • Tách biệt khỏi trang chủ</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="index.html" target="_blank" class="px-3 py-1.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition">Mở trang học ↗</a>
+        <button id="lock-btn" onclick="adminApp.lock()" class="hidden px-3 py-1.5 rounded-xl bg-rose-900/70 hover:bg-rose-800 text-xs font-semibold text-rose-100 transition">Khóa lại</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="admin-main" class="flex-1 max-w-6xl w-full mx-auto px-4 py-6 sm:py-8"></main>
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm"></div>
+
+  <div id="confirm-modal" class="hidden fixed inset-0 z-50 bg-stone-900/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 border border-paper-border">
+      <h3 id="confirm-title" class="text-lg font-bold text-stone-900">Xác nhận</h3>
+      <p id="confirm-message" class="mt-2 text-sm text-stone-600 leading-relaxed"></p>
+      <div class="mt-6 flex justify-end gap-2">
+        <button id="confirm-cancel-btn" class="px-4 py-2 rounded-xl text-sm font-medium text-stone-700 bg-paper-soft hover:bg-stone-200">Hủy</button>
+        <button id="confirm-ok-btn" class="px-4 py-2 rounded-xl text-sm font-semibold text-white bg-pine-700 hover:bg-pine-800">Đồng ý</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  'use strict';
+  if (!window.UniPrepCore) {
+    document.getElementById('admin-main').innerHTML = `
+      <div class="max-w-lg mx-auto mt-10 bg-white border border-rose-200 rounded-2xl p-6 text-center">
+        <h2 class="text-lg font-bold text-rose-700">Thiếu file core.js</h2>
+        <p class="text-sm text-stone-600 mt-2">Vui lòng đặt file <code>core.js</code> vào cùng thư mục với <code>admin.html</code> rồi tải lại trang.</p>
+      </div>`;
+    return;
+  }
+
+  const C = window.UniPrepCore;
+  const { DEFAULT_EXAMS, DEFAULT_KNOWLEDGE, AI_PROMPTS, Store, ExamParser, escapeHtml, formatRichText, formatKnowledgeContent, renderMath, uid, showToast, openConfirm } = C;
+
+  const state = {
+    unlocked: false,
+    tab: 'exams', // exams | import | editor | knowledge | kn_editor | backup
+    importPreview: null,
+    importMeta: { title: '', subject: '', timeLimit: 45, quickKey: '' },
+    editingExam: null,
+    editingKn: null
+  };
+
+  const adminApp = {
+    init() { this.render(); },
+
+    unlock() {
+      const pin = (document.getElementById('pin-input')?.value || '').trim();
+      if (pin === Store.getSettings().adminPin) {
+        state.unlocked = true;
+        document.getElementById('lock-btn').classList.remove('hidden');
+        this.render();
+        showToast('Đã mở khóa Admin Studio.', 'success');
+      } else showToast('Mã PIN không đúng!', 'error');
+    },
+
+    lock() {
+      state.unlocked = false;
+      document.getElementById('lock-btn').classList.add('hidden');
+      this.render();
+    },
+
+    setTab(tab) {
+      if (tab === 'editor' && !state.editingExam) {
+        state.editingExam = { id: null, title: '', subject: '', timeLimit: 45, source: 'admin', description: '', questions: [{ id: uid('q'), type: 'mcq', question: '', options: ['', '', '', ''], answer: 'A', formula: '', explanation: '' }] };
+      }
+      if (tab === 'kn_editor' && !state.editingKn) {
+        state.editingKn = { id: null, title: '', subject: '', topic: '', tags: ['Trọng tâm'], content: '' };
+      }
+      state.tab = tab;
+      this.render();
+    },
+
+    render() {
+      const main = document.getElementById('admin-main');
+      if (!state.unlocked) {
+        main.innerHTML = `
+          <div class="max-w-sm mx-auto mt-10 bg-white rounded-3xl border border-paper-border p-7 shadow-sm text-center">
+            <div class="w-12 h-12 rounded-2xl bg-ochre-50 text-ochre-700 flex items-center justify-center mx-auto mb-4 font-bold text-xl">🔒</div>
+            <h1 class="text-xl font-bold text-stone-900">Đăng nhập Admin Studio</h1>
+            <p class="text-xs text-stone-500 mt-1.5">Nhập mã PIN để thêm, sửa, xóa đề thi &amp; kiến thức.<br>(Mã PIN mặc định: <code class="bg-paper-soft px-1.5 py-0.5 rounded font-bold">1234</code>)</p>
+            <form onsubmit="event.preventDefault(); adminApp.unlock();" class="mt-5 space-y-3">
+              <input id="pin-input" type="password" inputmode="numeric" autofocus placeholder="Mã PIN..." class="w-full px-4 py-2.5 rounded-xl border border-stone-300 text-center tracking-widest font-mono text-lg" />
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-sm font-semibold">Mở khóa quản trị</button>
+            </form>
+          </div>`;
+        return;
+      }
+
+      main.innerHTML = `
+        <div class="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-paper-border mb-6">
+          ${[
+            { id: 'exams', label: 'Kho Đề Thi' },
+            { id: 'import', label: 'Nhập Đề (.docx / Text / AI)' },
+            { id: 'editor', label: state.editingExam?.id ? 'Đang sửa đề' : '+ Tạo đề thủ công' },
+            { id: 'knowledge', label: 'Kiến Thức Cơ Bản' },
+            { id: 'backup', label: 'Sao lưu & Cài đặt' }
+          ].map(t => {
+            const active = state.tab === t.id || (state.tab === 'kn_editor' && t.id === 'knowledge');
+            return `<button onclick="adminApp.setTab('${t.id}')" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${active ? 'bg-pine-700 text-white shadow-xs' : 'text-stone-600 hover:bg-paper-soft'}">${t.label}</button>`;
+          }).join('')}
+        </div>
+        <div id="admin-body"></div>`;
+
+      const body = document.getElementById('admin-body');
+      if (state.tab === 'exams') this._renderExamsTab(body);
+      else if (state.tab === 'import') this._renderImportTab(body);
+      else if (state.tab === 'editor') this._renderExamEditor(body);
+      else if (state.tab === 'knowledge') this._renderKnowledgeTab(body);
+      else if (state.tab === 'kn_editor') this._renderKnEditor(body);
+      else if (state.tab === 'backup') this._renderBackupTab(body);
+    },
+
+    // TAB 1: EXAMS LIST
+    _renderExamsTab(el) {
+      const exams = Store.getExams();
+      el.innerHTML = `
+        <div class="bg-white rounded-2xl border border-paper-border overflow-hidden shadow-xs">
+          ${exams.length === 0 ? `<div class="p-10 text-center text-sm text-stone-500">Chưa có đề thi nào.</div>` : `
+            <div class="divide-y divide-paper-border/70">
+              ${exams.map(e => `
+                <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-paper-bg/50">
+                  <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="px-2 py-0.5 rounded text-xs font-semibold bg-pine-50 text-pine-700">${escapeHtml(e.subject || 'Chung')}</span>
+                      <span class="px-2 py-0.5 rounded text-[11px] font-medium ${e.source === 'user' ? 'bg-ochre-50 text-ochre-700' : 'bg-paper-soft text-stone-600'}">${e.source === 'user' ? 'User tải lên' : 'Đề hệ thống'}</span>
+                      <span class="text-xs text-stone-400">${(e.questions || []).length} câu • ${e.timeLimit || 45} phút</span>
+                    </div>
+                    <h4 class="font-bold text-stone-900 mt-1">${escapeHtml(e.title)}</h4>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    ${e.source === 'user' ? `<button onclick="adminApp.promoteExam('${e.id}')" class="px-3 py-1.5 rounded-xl bg-pine-50 hover:bg-pine-100 text-pine-700 text-xs font-semibold">Đưa lên Hệ thống</button>` : ''}
+                    <button onclick="adminApp.openExamEditor('${e.id}')" class="px-3 py-1.5 rounded-xl bg-paper-soft hover:bg-stone-200 text-stone-800 text-xs font-semibold">Sửa</button>
+                    <button onclick="adminApp.exportExamTxt('${e.id}')" class="px-3 py-1.5 rounded-xl bg-paper-soft hover:bg-stone-200 text-stone-800 text-xs font-semibold">Xuất .txt</button>
+                    <button onclick="adminApp.deleteExam('${e.id}')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold">Xóa</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>`;
+    },
+    promoteExam(id) { const list = Store.getExams(), ex = list.find(x => x.id === id); if (ex) { ex.source = 'admin'; Store.saveExams(list); this.render(); showToast('Đã chuyển thành Đề hệ thống!', 'success'); } },
+    deleteExam(id) { openConfirm('Xóa đề thi', 'Xóa vĩnh viễn đề thi này?', () => { Store.saveExams(Store.getExams().filter(e => e.id !== id)); this.render(); showToast('Đã xóa.', 'success'); }, 'Xóa', true); },
+    exportExamTxt(id) {
+      const ex = Store.getExams().find(e => e.id === id); if (!ex) return;
+      this._download(`${(ex.title || 'de').replace(/[^\w\u00C0-\u024F-]+/g, '_')}.txt`, ExamParser.serializeToText(ex), 'text/plain;charset=utf-8');
+      showToast('Đã xuất file .txt kèm TỔNG ĐÁP ÁN!', 'success');
+    },
+
+    // TAB 2: IMPORT (.docx / Text / Summary Answer Key Top & Bottom)
+    _renderImportTab(el) {
+      const exams = Store.getExams(), pv = state.importPreview;
+      el.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div class="lg:col-span-6 space-y-4">
+            <div class="bg-pine-50 border border-pine-200 rounded-2xl p-4 space-y-2">
+              <div class="text-sm font-bold text-pine-800">Prompt đối tác Gemini &amp; Claude (Dùng TỔNG ĐÁP ÁN thay cho *)</div>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="adminApp.copyPrompt('summary_key')" class="px-3 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-xs font-semibold">Prompt Trắc Nghiệm (Tổng Đáp Án)</button>
+                <button onclick="adminApp.copyPrompt('mixed')" class="px-3 py-2 rounded-xl bg-white border border-pine-300 text-pine-800 text-xs font-semibold">Prompt Hỗn Hợp (TN + Tự luận)</button>
+                <button onclick="adminApp.copyPrompt('review')" class="px-3 py-2 rounded-xl bg-white border border-ochre-300 text-ochre-700 text-xs font-semibold">Prompt Kiểm Tra Chéo 2 AI</button>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-paper-border p-5 shadow-xs space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <div class="sm:col-span-2"><label class="block text-xs font-bold text-stone-600 mb-1">Tên đề thi</label><input id="adm-up-title" type="text" value="${escapeHtml(state.importMeta.title)}" oninput="adminApp.upImpMeta('title', this.value)" placeholder="VD: Đề ôn Chương 1" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+                <div><label class="block text-xs font-bold text-stone-600 mb-1">Môn học</label><input id="adm-up-subject" type="text" value="${escapeHtml(state.importMeta.subject)}" oninput="adminApp.upImpMeta('subject', this.value)" placeholder="VD: Toán Học" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+                <div><label class="block text-xs font-bold text-stone-600 mb-1">Phút</label><input id="adm-up-time" type="number" min="1" value="${state.importMeta.timeLimit}" oninput="adminApp.upImpMeta('timeLimit', parseInt(this.value,10)||45)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+              </div>
+
+              <!-- Quick Summary Answer Key TOP -->
+              <div class="bg-pine-50 border border-pine-200 rounded-xl p-3">
+                <label class="block text-xs font-bold text-pine-800 mb-1">Lệnh Tổng Đáp Án (Bên trên) — VD: 1A 2B 3C hoặc ABCD</label>
+                <input id="adm-key-top" type="text" value="${escapeHtml(state.importMeta.quickKey)}" oninput="adminApp.syncImportKey('top', this.value)" placeholder="Để trống nếu văn bản đã có khối TỔNG ĐÁP ÁN ở trên/dưới..." class="w-full px-3 py-1.5 rounded-lg border border-pine-200 font-mono text-xs bg-white" />
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold text-stone-700">Văn bản đề thi hoặc file (.docx / .txt / .json):</span>
+                <label class="cursor-pointer px-3 py-1.5 rounded-xl bg-ochre-600 hover:bg-ochre-700 text-white text-xs font-semibold">
+                  Chọn file (.docx / .txt / .json)
+                  <input type="file" accept=".docx,.txt,.md,.json" class="hidden" onchange="adminApp.loadImportFile(this)" />
+                </label>
+              </div>
+
+              <textarea id="adm-import-ta" rows="10" placeholder="Câu 1: Nội dung câu hỏi&#10;A. Đáp án 1&#10;B. Đáp án 2&#10;C. Đáp án 3&#10;D. Đáp án 4&#10;&#10;TỔNG ĐÁP ÁN: 1B 2A..." class="w-full p-3.5 rounded-xl border border-stone-300 font-mono text-xs leading-relaxed">${pv ? escapeHtml(pv.raw) : ''}</textarea>
+
+              <!-- Quick Summary Answer Key BOTTOM -->
+              <div class="bg-pine-50 border border-pine-200 rounded-xl p-3">
+                <label class="block text-xs font-bold text-pine-800 mb-1">Lệnh Tổng Đáp Án (Bên dưới) — Đồng bộ với ô trên</label>
+                <input id="adm-key-bottom" type="text" value="${escapeHtml(state.importMeta.quickKey)}" oninput="adminApp.syncImportKey('bottom', this.value)" placeholder="1A 2B 3C 4D..." class="w-full px-3 py-1.5 rounded-lg border border-pine-200 font-mono text-xs bg-white" />
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select id="adm-import-target" class="px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white">
+                  <option value="__NEW__">+ Tạo đề hệ thống mới</option>
+                  ${exams.map(e => `<option value="${e.id}">Gộp vào: ${escapeHtml(e.title)}</option>`).join('')}
+                </select>
+                <button onclick="adminApp.parseImportPreview()" class="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold">Kiểm tra &amp; Xem trước</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-6 bg-white rounded-2xl border border-paper-border p-5 shadow-xs">
+            <h3 class="text-sm font-bold text-stone-900 mb-3">Xem trước &amp; Chọn nhanh đáp án từng câu</h3>
+            <div id="adm-preview-box">${this._buildImportPreviewHtml()}</div>
+          </div>
+        </div>`;
+      renderMath(el);
+    },
+
+    _buildImportPreviewHtml() {
+      const pv = state.importPreview;
+      if (!pv) return `<div class="text-xs text-stone-400 py-12 text-center border border-dashed border-stone-300 rounded-xl">Chọn file .docx/.txt hoặc dán text rồi nhấn "Kiểm tra & Xem trước". Bạn có thể bấm trực tiếp A/B/C/D để chọn đáp án đúng.</div>`;
+      if (pv.errors.length) return `<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">${pv.errors.map(e => `<div>• ${escapeHtml(e)}</div>`).join('')}</div>`;
+      const missing = pv.questions.filter(q => q.type === 'mcq' && !q.answer).length;
+      return `
+        ${pv.warnings.length ? `<div class="p-2.5 rounded-xl bg-ochre-50 border border-ochre-200 text-xs text-ochre-700 mb-3 space-y-0.5">${pv.warnings.map(w => `<div>⚠ ${escapeHtml(w)}</div>`).join('')}</div>` : ''}
+        <div class="bg-paper-bg p-3 rounded-xl border border-paper-border text-xs mb-3 flex items-center justify-between gap-2">
+          <div><strong>${escapeHtml(pv.meta.title)}</strong> (${escapeHtml(pv.meta.subject)}) • <strong>${pv.questions.length} câu</strong></div>
+          ${missing ? `<span class="text-rose-600 font-bold">Thiếu ${missing} ĐA</span>` : `<span class="text-pine-700 font-bold">Đủ đáp án ✓</span>`}
+        </div>
+        <div class="max-h-[430px] overflow-y-auto space-y-2.5 mb-4 pr-1">
+          ${pv.questions.map((q, i) => `
+            <div class="p-3 rounded-xl border ${q.type === 'mcq' && !q.answer ? 'border-rose-300 bg-rose-50/30' : 'border-paper-border'} text-xs">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="font-bold text-pine-700">Câu ${i + 1} [${q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'essay_answer' ? 'TL đáp án' : 'TL công thức'}]</span>
+                ${q.type === 'mcq' ? `<div class="flex gap-1">${(q.options || []).map((_, oi) => {
+                  const l = String.fromCharCode(65 + oi), act = (q.answer || '').toUpperCase() === l;
+                  return `<button type="button" onclick="adminApp.setImportQAns(${i}, '${l}')" class="w-6 h-6 rounded text-[11px] font-bold border ${act ? 'bg-pine-700 border-pine-700 text-white' : 'bg-white border-stone-300 text-stone-700 hover:bg-paper-soft'}">${l}</button>`;
+                }).join('')}</div>` : ''}
+              </div>
+              <div class="text-stone-800 my-1">${formatRichText(q.question)}</div>
+              ${q.type !== 'mcq' ? `<div class="font-mono text-stone-600">${q.formula ? `CT: ${escapeHtml(q.formula)} | ` : ''}ĐA: ${escapeHtml(q.answer)}</div>` : ''}
+            </div>`).join('')}
+        </div>
+        <button onclick="adminApp.commitImport()" class="w-full py-2.5 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-sm font-semibold">Lưu ${pv.questions.length} câu vào Hệ thống</button>`;
+    },
+
+    copyPrompt(k) { navigator.clipboard.writeText(AI_PROMPTS[k]).then(() => showToast('Đã copy Prompt!', 'success')).catch(() => showToast('Hãy copy thủ công.', 'warning')); },
+    upImpMeta(f, v) { state.importMeta[f] = v; },
+    syncImportKey(from, val) {
+      state.importMeta.quickKey = val;
+      const other = document.getElementById(from === 'top' ? 'adm-key-bottom' : 'adm-key-top');
+      if (other) other.value = val;
+      if (document.getElementById('adm-import-ta')?.value.trim()) this.parseImportPreview(false);
+    },
+    setImportQAns(qIdx, letter) {
+      if (!state.importPreview?.questions?.[qIdx]) return;
+      state.importPreview.questions[qIdx].answer = letter;
+      const keyStr = ExamParser.buildSummaryKeyString(state.importPreview.questions);
+      state.importMeta.quickKey = keyStr;
+      const topEl = document.getElementById('adm-key-top'), botEl = document.getElementById('adm-key-bottom');
+      if (topEl) topEl.value = keyStr; if (botEl) botEl.value = keyStr;
+      const box = document.getElementById('adm-preview-box');
+      if (box) { box.innerHTML = this._buildImportPreviewHtml(); renderMath(box); }
+    },
+    async loadImportFile(input) {
+      const file = input.files?.[0]; if (!file) return;
+      if (!state.importMeta.title) state.importMeta.title = file.name.replace(/\.[^.]+$/, '');
+      if (file.name.toLowerCase().endsWith('.docx')) {
+        if (typeof window.mammoth === 'undefined') { showToast('Không tải được trình đọc .docx.', 'error'); return; }
+        try {
+          const res = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+          document.getElementById('adm-import-ta').value = res.value || '';
+          this.parseImportPreview(); showToast('Đã đọc file Word (.docx)!', 'success');
+        } catch (err) { showToast('Lỗi đọc .docx: ' + err.message, 'error'); }
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (e) => { document.getElementById('adm-import-ta').value = e.target.result || ''; this.parseImportPreview(); };
+      reader.readAsText(file, 'UTF-8');
+    },
+    parseImportPreview(fullRender = true) {
+      const raw = document.getElementById('adm-import-ta')?.value || '';
+      const parsed = ExamParser.parse(raw, state.importMeta.quickKey);
+      if (state.importMeta.title.trim()) parsed.meta.title = state.importMeta.title.trim();
+      if (state.importMeta.subject.trim()) parsed.meta.subject = state.importMeta.subject.trim();
+      parsed.meta.timeLimit = state.importMeta.timeLimit || 45;
+      if (!parsed.meta.title) parsed.meta.title = 'Đề ôn tập mới';
+      if (!parsed.meta.subject) parsed.meta.subject = 'Tổng hợp';
+      state.importPreview = { ...parsed, raw };
+      if (fullRender) this.render();
+      else {
+        const box = document.getElementById('adm-preview-box');
+        if (box) { box.innerHTML = this._buildImportPreviewHtml(); renderMath(box); }
+      }
+    },
+    commitImport() {
+      const pv = state.importPreview; if (!pv?.questions?.length) return;
+      const targetId = document.getElementById('adm-import-target')?.value || '__NEW__';
+      const exams = Store.getExams();
+      if (targetId === '__NEW__') {
+        exams.unshift({ id: uid('exam'), title: pv.meta.title, subject: pv.meta.subject, timeLimit: pv.meta.timeLimit, description: pv.meta.description || '', source: 'admin', createdAt: Date.now(), questions: pv.questions });
+        showToast(`Đã tạo đề "${pv.meta.title}" (${pv.questions.length} câu)!`, 'success');
+      } else {
+        const idx = exams.findIndex(e => e.id === targetId);
+        if (idx >= 0) { exams[idx].questions = [...(exams[idx].questions || []), ...pv.questions]; showToast(`Đã gộp ${pv.questions.length} câu!`, 'success'); }
+      }
+      Store.saveExams(exams); state.importPreview = null; state.importMeta = { title: '', subject: '', timeLimit: 45, quickKey: '' }; state.tab = 'exams'; this.render();
+    },
+
+    // TAB 3: VISUAL EXAM EDITOR
+    openExamEditor(id) {
+      const ex = Store.getExams().find(e => e.id === id); if (!ex) return;
+      state.editingExam = JSON.parse(JSON.stringify(ex)); state.tab = 'editor'; this.render();
+    },
+    _renderExamEditor(el) {
+      const ex = state.editingExam;
+      const quickKey = ExamParser.buildSummaryKeyString(ex.questions);
+      el.innerHTML = `
+        <div class="bg-white rounded-2xl border border-paper-border p-5 sm:p-6 shadow-xs space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div class="sm:col-span-2"><label class="block text-xs font-bold text-stone-600 mb-1">Tên đề thi</label><input type="text" value="${escapeHtml(ex.title)}" oninput="adminApp.upExMeta('title', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Môn học</label><input type="text" value="${escapeHtml(ex.subject)}" oninput="adminApp.upExMeta('subject', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Phút</label><input type="number" min="1" value="${ex.timeLimit || 45}" oninput="adminApp.upExMeta('timeLimit', parseInt(this.value,10)||45)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+            <div class="sm:col-span-4"><label class="block text-xs font-bold text-stone-600 mb-1">Mô tả</label><input type="text" value="${escapeHtml(ex.description || '')}" oninput="adminApp.upExMeta('description', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+          </div>
+
+          <div class="bg-pine-50 border border-pine-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+            <span class="text-xs font-bold text-pine-800 shrink-0">Cập nhật nhanh Tổng Đáp Án:</span>
+            <input id="ed-quick-key" type="text" value="${escapeHtml(quickKey)}" placeholder="VD: 1A 2B 3C 4D" class="flex-1 px-3 py-1.5 rounded-lg border border-pine-200 font-mono text-xs bg-white" />
+            <button onclick="adminApp.applyEditorQuickKey()" class="px-3 py-1.5 rounded-lg bg-pine-700 text-white text-xs font-semibold shrink-0">Áp dụng đáp án</button>
+          </div>
+
+          <div class="border-t border-paper-border pt-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold text-stone-900">Câu hỏi (${ex.questions.length})</h3>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="adminApp.addExQ('mcq')" class="px-3 py-1.5 rounded-xl bg-paper-soft hover:bg-stone-200 text-xs font-semibold">+ Trắc nghiệm</button>
+                <button onclick="adminApp.addExQ('essay_answer')" class="px-3 py-1.5 rounded-xl bg-ochre-50 hover:bg-ochre-100 text-ochre-700 text-xs font-semibold">+ Tự luận (Chỉ đáp án)</button>
+                <button onclick="adminApp.addExQ('essay')" class="px-3 py-1.5 rounded-xl bg-pine-50 hover:bg-pine-100 text-pine-700 text-xs font-semibold">+ Tự luận (Công thức + ĐA)</button>
+              </div>
+            </div>
+            ${ex.questions.map((q, qi) => `
+              <div class="p-4 rounded-2xl border border-paper-border bg-paper-bg space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="font-bold text-sm text-pine-700">Câu ${qi + 1}</span>
+                    <select onchange="adminApp.chgExQType(${qi}, this.value)" class="px-2.5 py-1 rounded-lg border border-stone-300 text-xs bg-white font-medium">
+                      <option value="mcq" ${q.type === 'mcq' ? 'selected' : ''}>Trắc nghiệm</option>
+                      <option value="essay_answer" ${q.type === 'essay_answer' ? 'selected' : ''}>Tự luận (Chỉ đáp án)</option>
+                      <option value="essay" ${q.type === 'essay' ? 'selected' : ''}>Tự luận (Công thức + ĐA)</option>
+                    </select>
+                  </div>
+                  <button onclick="adminApp.remExQ(${qi})" class="text-xs font-semibold text-rose-600 hover:underline">Xóa</button>
+                </div>
+                <textarea rows="2" oninput="adminApp.upExQ(${qi}, 'question', this.value)" placeholder="Nội dung câu hỏi..." class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white">${escapeHtml(q.question)}</textarea>
+                ${q.type === 'mcq' ? `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${[0, 1, 2, 3].map(oi => `<div class="flex items-center gap-2"><span class="text-xs font-bold w-4">${String.fromCharCode(65 + oi)}.</span><input type="text" value="${escapeHtml((q.options || [])[oi] || '')}" oninput="adminApp.upExOpt(${qi}, ${oi}, this.value)" class="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs bg-white" /></div>`).join('')}</div>
+                  <div class="flex items-center gap-2"><span class="text-xs font-bold">Đúng:</span><select onchange="adminApp.upExQ(${qi}, 'answer', this.value)" class="px-2.5 py-1 rounded-lg border border-stone-300 text-xs bg-white font-bold">${['A', 'B', 'C', 'D'].map(l => `<option value="${l}" ${(q.answer || 'A').toUpperCase() === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+                ` : q.type === 'essay_answer' ? `<input type="text" value="${escapeHtml(q.answer || '')}" oninput="adminApp.upExQ(${qi}, 'answer', this.value)" placeholder="Đáp án đúng (cách nhau bởi |)" class="w-full px-3 py-1.5 rounded-lg border border-stone-300 font-mono text-xs bg-white" />`
+                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"><input type="text" value="${escapeHtml(q.formula || '')}" oninput="adminApp.upExQ(${qi}, 'formula', this.value)" placeholder="Công thức (VD: F = m*a | m*a)" class="w-full px-3 py-1.5 rounded-lg border border-stone-300 font-mono text-xs bg-white" /><input type="text" value="${escapeHtml(q.answer || '')}" oninput="adminApp.upExQ(${qi}, 'answer', this.value)" placeholder="Đáp án (VD: 10 N | 10)" class="w-full px-3 py-1.5 rounded-lg border border-stone-300 font-mono text-xs bg-white" /></div>`}
+                <input type="text" value="${escapeHtml(q.explanation || '')}" oninput="adminApp.upExQ(${qi}, 'explanation', this.value)" placeholder="Giải thích..." class="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-xs bg-white" />
+              </div>`).join('')}
+          </div>
+          <div class="pt-4 border-t border-paper-border flex justify-end gap-2">
+            <button onclick="adminApp.cancelExamEditor()" class="px-4 py-2 rounded-xl bg-paper-soft text-sm font-semibold">Hủy</button>
+            <button onclick="adminApp.saveExamEditor()" class="px-5 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-sm font-semibold">Lưu đề thi</button>
+          </div>
+        </div>`;
+    },
+    applyEditorQuickKey() {
+      const map = ExamParser.parseSummaryKeyText(document.getElementById('ed-quick-key')?.value || '');
+      let cnt = 0;
+      state.editingExam.questions.forEach((q, idx) => {
+        if (map[idx + 1] !== undefined) { q.answer = String(map[idx + 1]); cnt++; }
+      });
+      this.render();
+      showToast(`Đã cập nhật đáp án cho ${cnt} câu!`, 'success');
+    },
+    upExMeta(f, v) { if (state.editingExam) state.editingExam[f] = v; },
+    addExQ(type) { state.editingExam.questions.push({ id: uid('q'), type, question: '', options: type === 'mcq' ? ['', '', '', ''] : [], answer: type === 'mcq' ? 'A' : '', formula: '', explanation: '' }); this.render(); },
+    chgExQType(qi, t) { const q = state.editingExam.questions[qi]; q.type = t; if (t === 'mcq') { if (!q.options || q.options.length < 4) q.options = ['', '', '', '']; if (!['A', 'B', 'C', 'D'].includes((q.answer || '').toUpperCase())) q.answer = 'A'; } this.render(); },
+    remExQ(qi) { state.editingExam.questions.splice(qi, 1); this.render(); },
+    upExQ(qi, f, v) { state.editingExam.questions[qi][f] = v; },
+    upExOpt(qi, oi, v) { const q = state.editingExam.questions[qi]; if (!q.options) q.options = ['', '', '', '']; q.options[oi] = v; },
+    cancelExamEditor() { state.editingExam = null; state.tab = 'exams'; this.render(); },
+    saveExamEditor() {
+      const ex = state.editingExam; if (!ex.title.trim()) { showToast('Hãy nhập tên đề.', 'warning'); return; }
+      ex.questions = ex.questions.filter(q => q.question.trim());
+      if (!ex.questions.length) { showToast('Cần ít nhất 1 câu hỏi.', 'warning'); return; }
+      const exams = Store.getExams();
+      if (ex.id) { const idx = exams.findIndex(x => x.id === ex.id); if (idx >= 0) exams[idx] = ex; else exams.unshift(ex); }
+      else { ex.id = uid('exam'); ex.source = 'admin'; ex.createdAt = Date.now(); exams.unshift(ex); }
+      Store.saveExams(exams); state.editingExam = null; state.tab = 'exams'; this.render();
+      showToast('Đã lưu đề thi!', 'success');
+    },
+
+    // TAB 4: KNOWLEDGE BASE
+    _renderKnowledgeTab(el) {
+      const list = Store.getKnowledge();
+      el.innerHTML = `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h3 class="text-lg font-bold text-stone-900">Quản lý Kiến Thức Cơ Bản (${list.length} bài)</h3><p class="text-xs text-stone-500">Hiển thị tại mục Kiến Thức bên trang người học.</p></div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="adminApp.copyPrompt('knowledge')" class="px-3 py-2 rounded-xl bg-white border border-paper-border text-xs font-semibold">Copy Prompt Tóm Tắt Kiến Thức</button>
+              <button onclick="adminApp.openKnEditor(null)" class="px-4 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-xs sm:text-sm font-semibold">+ Thêm bài kiến thức</button>
+            </div>
+          </div>
+          <div class="bg-white rounded-2xl border border-paper-border divide-y divide-paper-border/70 shadow-xs">
+            ${list.length === 0 ? `<div class="p-8 text-center text-sm text-stone-500">Chưa có bài nào.</div>` : list.map(k => `
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div><span class="px-2 py-0.5 rounded text-xs font-semibold bg-pine-50 text-pine-700">${escapeHtml(k.subject)}</span> <span class="text-xs text-stone-500 ml-1">${escapeHtml(k.topic || '')}</span><h4 class="font-bold text-stone-900 mt-1">${escapeHtml(k.title)}</h4></div>
+                <div class="flex gap-2 shrink-0"><button onclick="adminApp.openKnEditor('${k.id}')" class="px-3 py-1.5 rounded-xl bg-paper-soft text-xs font-semibold">Sửa</button><button onclick="adminApp.deleteKn('${k.id}')" class="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">Xóa</button></div>
+              </div>`).join('')}
+          </div>
+          <div class="bg-white rounded-2xl border border-paper-border p-5 shadow-xs space-y-3">
+            <div class="text-sm font-bold text-stone-900">Nhập nhanh nhiều bài Kiến thức (JSON từ AI)</div>
+            <textarea id="kn-bulk-json" rows="4" placeholder='[{"title":"...","subject":"Toán Học","topic":"Chương 1","tags":["Cốt lõi"],"content":"## Công thức\\n$$a^2+b^2=c^2$$"}]' class="w-full p-3 rounded-xl border border-stone-300 font-mono text-xs"></textarea>
+            <button onclick="adminApp.importKnJson()" class="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-semibold">Nhập JSON Kiến thức</button>
+          </div>
+        </div>`;
+    },
+    openKnEditor(id) {
+      if (id) { const f = Store.getKnowledge().find(k => k.id === id); if (!f) return; state.editingKn = JSON.parse(JSON.stringify(f)); }
+      else state.editingKn = { id: null, title: '', subject: '', topic: '', tags: ['Trọng tâm'], content: '## 1. Công thức chính\n- Công thức: $...$\n\n!! **Lưu ý:** ' };
+      state.tab = 'kn_editor'; this.render();
+    },
+    _renderKnEditor(el) {
+      const k = state.editingKn;
+      el.innerHTML = `
+        <div class="bg-white rounded-2xl border border-paper-border p-5 sm:p-6 shadow-xs space-y-4">
+          <div class="flex items-center justify-between"><h3 class="text-lg font-bold text-stone-900">${k.id ? 'Sửa Kiến thức' : 'Thêm Kiến thức mới'}</h3><button onclick="adminApp.setTab('knowledge')" class="text-xs font-semibold text-stone-500">← Quay lại</button></div>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div class="sm:col-span-2"><label class="block text-xs font-bold text-stone-600 mb-1">Tiêu đề</label><input type="text" value="${escapeHtml(k.title)}" oninput="adminApp.upKnField('title', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Môn học</label><input type="text" value="${escapeHtml(k.subject)}" oninput="adminApp.upKnField('subject', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Chủ đề / Chương</label><input type="text" value="${escapeHtml(k.topic || '')}" oninput="adminApp.upKnField('topic', this.value)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Nội dung (## Tiêu đề, - Gạch dòng, !! Lưu ý, $...$)</label><textarea rows="12" oninput="adminApp.upKnContent(this.value)" class="w-full p-3 rounded-xl border border-stone-300 font-mono text-xs">${escapeHtml(k.content)}</textarea></div>
+            <div><label class="block text-xs font-bold text-stone-600 mb-1">Xem trước (Live KaTeX)</label><div id="kn-live-preview" class="p-4 rounded-xl border border-paper-border bg-paper-bg min-h-[260px] max-h-[340px] overflow-y-auto">${formatKnowledgeContent(k.content)}</div></div>
+          </div>
+          <div class="pt-3 border-t border-paper-border flex justify-end gap-2">
+            <button onclick="adminApp.setTab('knowledge')" class="px-4 py-2 rounded-xl bg-paper-soft text-sm font-semibold">Hủy</button>
+            <button onclick="adminApp.saveKnEditor()" class="px-5 py-2 rounded-xl bg-pine-700 text-white text-sm font-semibold">Lưu Kiến thức</button>
+          </div>
+        </div>`;
+      renderMath(document.getElementById('kn-live-preview'));
+    },
+    upKnField(f, v) { if (state.editingKn) state.editingKn[f] = v; },
+    upKnContent(v) { if (!state.editingKn) return; state.editingKn.content = v; const pv = document.getElementById('kn-live-preview'); if (pv) { pv.innerHTML = formatKnowledgeContent(v); renderMath(pv); } },
+    saveKnEditor() {
+      const k = state.editingKn; if (!k.title.trim() || !k.content.trim()) { showToast('Cần nhập Tiêu đề và Nội dung.', 'warning'); return; }
+      const list = Store.getKnowledge();
+      if (k.id) { const idx = list.findIndex(x => x.id === k.id); if (idx >= 0) list[idx] = k; else list.unshift(k); }
+      else { k.id = uid('kn'); k.createdAt = Date.now(); list.unshift(k); }
+      Store.saveKnowledge(list); state.editingKn = null; state.tab = 'knowledge'; this.render();
+      showToast('Đã lưu Kiến thức!', 'success');
+    },
+    deleteKn(id) { openConfirm('Xóa kiến thức', 'Xóa bài kiến thức này?', () => { Store.saveKnowledge(Store.getKnowledge().filter(k => k.id !== id)); this.render(); showToast('Đã xóa.', 'success'); }, 'Xóa', true); },
+    importKnJson() {
+      try {
+        const arr = JSON.parse(document.getElementById('kn-bulk-json')?.value || '[]');
+        if (!Array.isArray(arr) || !arr.length) throw new Error('JSON phải là mảng [...]');
+        const added = arr.map(x => ({ id: uid('kn'), title: x.title || 'Kiến thức mới', subject: x.subject || 'Tổng hợp', topic: x.topic || '', tags: Array.isArray(x.tags) ? x.tags : [], content: x.content || '', createdAt: Date.now() }));
+        Store.saveKnowledge([...added, ...Store.getKnowledge()]); this.render();
+        showToast(`Đã nhập ${added.length} bài Kiến thức!`, 'success');
+      } catch (err) { showToast('Lỗi JSON: ' + err.message, 'error'); }
+    },
+
+    // TAB 5: BACKUP & SETTINGS
+    _renderBackupTab(el) {
+      el.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div class="bg-white rounded-2xl border border-paper-border p-5 shadow-xs space-y-4">
+            <h3 class="font-bold text-stone-900">Sao lưu &amp; Đồng bộ toàn hệ thống</h3>
+            <p class="text-xs text-stone-500 leading-relaxed">Xuất toàn bộ Đề thi + Kiến thức cơ bản thành 1 file <code>.json</code> để dự phòng hoặc gửi sang máy khác (người học chỉ cần bấm "+ Tải đề" ở trang chủ để nạp gói này).</p>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="adminApp.exportAllJson()" class="px-4 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-white text-sm font-semibold">Tải gói sao lưu (.json)</button>
+              <label class="cursor-pointer px-4 py-2 rounded-xl bg-paper-soft hover:bg-stone-200 text-stone-800 text-sm font-semibold">Nhập file .json<input type="file" accept=".json" class="hidden" onchange="adminApp.importAllJson(this)" /></label>
+            </div>
+            <div class="pt-3 border-t border-paper-border"><button onclick="adminApp.resetDemoData()" class="text-xs font-semibold text-rose-600 hover:underline">Khôi phục lại dữ liệu mẫu mặc định</button></div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-paper-border p-5 shadow-xs space-y-3">
+            <h3 class="font-bold text-stone-900">Đổi mã PIN Quản trị</h3>
+            <p class="text-[11px] text-ochre-700 bg-ochre-50 border border-ochre-200 rounded-lg px-3 py-2 leading-relaxed">Lưu ý: Mã PIN chỉ chống thao tác nhầm trên trình duyệt cá nhân (dữ liệu lưu tại localStorage, không phải bảo mật máy chủ).</p>
+            <form onsubmit="event.preventDefault(); adminApp.changePin();" class="space-y-3">
+              <input id="new-pin-input" type="password" inputmode="numeric" placeholder="Mã PIN mới (tối thiểu 4 ký tự)" class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm" />
+              <button type="submit" class="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold">Cập nhật PIN</button>
+            </form>
+          </div>
+        </div>`;
+    },
+    exportAllJson() {
+      const payload = { exportedAt: new Date().toISOString(), exams: Store.getExams(), knowledge: Store.getKnowledge() };
+      this._download(`uniprep_backup_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2), 'application/json');
+      showToast('Đã xuất gói sao lưu hệ thống!', 'success');
+    },
+    importAllJson(input) {
+      const file = input.files?.[0]; if (!file) return;
+      const r = new FileReader();
+      r.onload = (e) => {
+        try {
+          const data = JSON.parse(e.target.result);
+          const list = Array.isArray(data) ? data : data.exams;
+          const knList = Array.isArray(data?.knowledge) ? data.knowledge : [];
+          if (!Array.isArray(list)) throw new Error('File không hợp lệ');
+          openConfirm('Nhập dữ liệu sao lưu', `Tìm thấy ${list.length} đề thi và ${knList.length} bài kiến thức. Gộp vào kho hiện tại?`, () => {
+            Store.saveExams([...list.map(x => ({ ...x, id: uid('exam') })), ...Store.getExams()]);
+            if (knList.length) Store.saveKnowledge([...knList.map(k => ({ ...k, id: uid('kn') })), ...Store.getKnowledge()]);
+            this.render(); showToast('Đã nhập dữ liệu sao lưu!', 'success');
+          }, 'Gộp vào kho');
+        } catch (err) { showToast('Lỗi đọc JSON: ' + err.message, 'error'); }
+      };
+      r.readAsText(file, 'UTF-8');
+    },
+    resetDemoData() {
+      openConfirm('Khôi phục dữ liệu mẫu', 'Thêm lại đề mẫu và kiến thức cơ bản mẫu?', () => {
+        const curEx = Store.getExams(), exIds = new Set(curEx.map(x => x.id));
+        Store.saveExams([...DEFAULT_EXAMS.filter(d => !exIds.has(d.id)), ...curEx]);
+        const curKn = Store.getKnowledge(), knIds = new Set(curKn.map(x => x.id));
+        Store.saveKnowledge([...DEFAULT_KNOWLEDGE.filter(d => !knIds.has(d.id)), ...curKn]);
+        this.render(); showToast('Đã khôi phục dữ liệu mẫu!', 'success');
+      });
+    },
+    changePin() {
+      const pin = (document.getElementById('new-pin-input')?.value || '').trim();
+      if (pin.length < 4) { showToast('Mã PIN cần ít nhất 4 ký tự.', 'warning'); return; }
+      const s = Store.getSettings(); s.adminPin = pin; Store.saveSettings(s);
+      document.getElementById('new-pin-input').value = '';
+      showToast('Đã cập nhật mã PIN mới.', 'success');
+    },
+    _download(filename, content, mime) {
+      const blob = new Blob([content], { type: mime }), url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    }
+  };
+
+  window.adminApp = adminApp;
+  window.addEventListener('DOMContentLoaded', () => adminApp.init());
+})();
+</script>
+</body>
+</html>
